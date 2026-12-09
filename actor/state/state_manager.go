@@ -86,8 +86,7 @@ func (s *stateManagerCtx) Add(ctx context.Context, stateName string, value any) 
 		return err
 	}
 
-	if val, ok := s.stateChangeTracker.Load(stateName); ok {
-		metadata := val.(*ChangeMetadata)
+	if metadata, ok := s.load(stateName); ok {
 		if metadata.Kind == Remove {
 			s.stateChangeTracker.Store(stateName, &ChangeMetadata{
 				Kind:  Update,
@@ -112,8 +111,7 @@ func (s *stateManagerCtx) Get(ctx context.Context, stateName string, reply any) 
 		return errors.New("state name can't be empty")
 	}
 
-	if val, ok := s.stateChangeTracker.Load(stateName); ok {
-		metadata := val.(*ChangeMetadata)
+	if metadata, ok := s.load(stateName); ok {
 		if metadata.Kind == Remove {
 			return fmt.Errorf("state is marked for removal: %s", stateName)
 		}
@@ -128,20 +126,21 @@ func (s *stateManagerCtx) Get(ctx context.Context, stateName string, reply any) 
 		return nil
 	}
 
-	err := s.stateAsyncProvider.LoadContext(ctx, s.actorTypeName, s.actorID, stateName, reply)
+	if err := s.stateAsyncProvider.LoadContext(ctx, s.actorTypeName, s.actorID, stateName, reply); err != nil {
+		return err
+	}
 	s.stateChangeTracker.Store(stateName, &ChangeMetadata{
 		Kind:  None,
 		Value: reply,
 	})
-	return err
+	return nil
 }
 
 func (s *stateManagerCtx) Set(_ context.Context, stateName string, value any) error {
 	if stateName == "" {
 		return errors.New("state name can't be empty")
 	}
-	if val, ok := s.stateChangeTracker.Load(stateName); ok {
-		metadata := val.(*ChangeMetadata)
+	if metadata, ok := s.load(stateName); ok {
 		if metadata.Kind == None || metadata.Kind == Remove {
 			metadata.Kind = Update
 		}
@@ -164,12 +163,11 @@ func (s *stateManagerCtx) SetWithTTL(_ context.Context, stateName string, value 
 		return errors.New("ttl can't be negative")
 	}
 
-	if val, ok := s.stateChangeTracker.Load(stateName); ok {
-		metadata := val.(*ChangeMetadata)
+	if metadata, ok := s.load(stateName); ok {
 		if metadata.Kind == None || metadata.Kind == Remove {
 			metadata.Kind = Update
 		}
-		s.stateChangeTracker.Store(stateName, NewChangeMetadata(metadata.Kind, value))
+		s.stateChangeTracker.Store(stateName, NewChangeMetadata(metadata.Kind, value).WithTTL(ttl))
 		return nil
 	}
 	s.stateChangeTracker.Store(stateName, (&ChangeMetadata{
@@ -183,8 +181,7 @@ func (s *stateManagerCtx) Remove(ctx context.Context, stateName string) error {
 	if stateName == "" {
 		return errors.New("state name can't be empty")
 	}
-	if val, ok := s.stateChangeTracker.Load(stateName); ok {
-		metadata := val.(*ChangeMetadata)
+	if metadata, ok := s.load(stateName); ok {
 		if metadata.Kind == Remove {
 			return nil
 		}
@@ -212,8 +209,7 @@ func (s *stateManagerCtx) Contains(ctx context.Context, stateName string) (bool,
 	if stateName == "" {
 		return false, errors.New("state name can't be empty")
 	}
-	if val, ok := s.stateChangeTracker.Load(stateName); ok {
-		metadata := val.(*ChangeMetadata)
+	if metadata, ok := s.load(stateName); ok {
 		if metadata.Kind == Remove {
 			return false, nil
 		}
@@ -226,6 +222,7 @@ func (s *stateManagerCtx) Save(ctx context.Context) error {
 	if s.discarded.Load() {
 		return fmt.Errorf("actor %s of type %s was replaced by a newer activation, state not saved", s.actorID, s.actorTypeName)
 	}
+	now := time.Now()
 	changes := make([]*ActorStateChange, 0)
 	s.stateChangeTracker.Range(func(key, value any) bool {
 		stateName := key.(string)
@@ -236,7 +233,7 @@ func (s *stateManagerCtx) Save(ctx context.Context) error {
 	if err := s.stateAsyncProvider.ApplyContext(ctx, s.actorTypeName, s.actorID, changes); err != nil {
 		return err
 	}
-	s.Flush(ctx)
+	s.flush(now)
 	return nil
 }
 
@@ -246,6 +243,11 @@ func (s *stateManagerCtx) Discard() {
 }
 
 func (s *stateManagerCtx) Flush(_ context.Context) {
+	s.flush(time.Now())
+}
+
+// savedAt is taken before the save, so the cached expiry is never later than the runtime's.
+func (s *stateManagerCtx) flush(savedAt time.Time) {
 	s.stateChangeTracker.Range(func(key, value any) bool {
 		stateName := key.(string)
 		metadata := value.(*ChangeMetadata)
@@ -253,10 +255,28 @@ func (s *stateManagerCtx) Flush(_ context.Context) {
 			s.stateChangeTracker.Delete(stateName)
 			return true
 		}
-		metadata = NewChangeMetadata(None, metadata.Value)
-		s.stateChangeTracker.Store(stateName, metadata)
+		flushed := NewChangeMetadata(None, metadata.Value)
+		flushed.expiresAt = metadata.expiresAt
+		// The runtime only uses whole seconds of the TTL.
+		if metadata.TTL != nil && *metadata.TTL >= time.Second {
+			flushed.expiresAt = savedAt.Add(metadata.TTL.Truncate(time.Second))
+		}
+		s.stateChangeTracker.Store(stateName, flushed)
 		return true
 	})
+}
+
+func (s *stateManagerCtx) load(stateName string) (*ChangeMetadata, bool) {
+	val, ok := s.stateChangeTracker.Load(stateName)
+	if !ok {
+		return nil, false
+	}
+	metadata := val.(*ChangeMetadata)
+	if metadata.expired(time.Now()) {
+		s.stateChangeTracker.CompareAndDelete(stateName, val)
+		return nil, false
+	}
+	return metadata, true
 }
 
 // Deprecated: use NewActorStateManagerContext instead.

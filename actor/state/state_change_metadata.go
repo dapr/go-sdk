@@ -28,6 +28,8 @@ type ChangeMetadata struct {
 	Kind  ChangeKind
 	Value any
 	TTL   *time.Duration
+
+	expiresAt time.Time
 }
 
 func NewChangeMetadata(kind ChangeKind, value any) *ChangeMetadata {
@@ -40,4 +42,8 @@ func NewChangeMetadata(kind ChangeKind, value any) *ChangeMetadata {
 func (c *ChangeMetadata) WithTTL(ttl time.Duration) *ChangeMetadata {
 	c.TTL = &ttl
 	return c
+}
+
+func (c *ChangeMetadata) expired(now time.Time) bool {
+	return !c.expiresAt.IsZero() && !now.Before(c.expiresAt)
 }
