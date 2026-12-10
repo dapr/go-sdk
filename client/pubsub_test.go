@@ -14,12 +14,20 @@ limitations under the License.
 package client
 
 import (
+	"context"
+	"net"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	pb "github.com/dapr/dapr/pkg/proto/runtime/v1"
 )
 
 type _testCustomContentwithText struct {
@@ -91,6 +99,153 @@ func TestPublishEvent(t *testing.T) {
 		err := testClient.PublishEvent(ctx, "messages", "test", []byte("ping"), PublishEventWithRawPayload())
 		require.NoError(t, err)
 	})
+}
+
+// _testPublishEventServer records the last PublishEventRequest it receives.
+type _testPublishEventServer struct {
+	pb.UnimplementedDaprServer
+	last *pb.PublishEventRequest
+}
+
+func (s *_testPublishEventServer) PublishEvent(ctx context.Context, req *pb.PublishEventRequest) (*emptypb.Empty, error) {
+	s.last = req
+	return &emptypb.Empty{}, nil
+}
+
+// newTestPublishEventClient returns a client connected to an in-memory server that records publish requests.
+func newTestPublishEventClient(t *testing.T) (Client, *_testPublishEventServer) {
+	srv := &_testPublishEventServer{}
+	s := grpc.NewServer()
+	pb.RegisterDaprServer(s, srv)
+
+	l := bufconn.Listen(1024 * 1024)
+	go func() {
+		_ = s.Serve(l)
+	}()
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return l.Dial()
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		conn.Close()
+		l.Close()
+		s.Stop()
+	})
+
+	return NewClientWithConnection(conn), srv
+}
+
+// go test -timeout 30s ./client -count 1 -run ^TestPublishEventContentType$
+func TestPublishEventContentType(t *testing.T) {
+	type _testCloudEventStruct struct {
+		ID          string `json:"id"`
+		Source      string `json:"source"`
+		SpecVersion string `json:"specversion"`
+		Type        string `json:"type"`
+		Data        string `json:"data"`
+	}
+
+	cloudEvent := _testCloudEventStruct{
+		ID:          "123",
+		Source:      "test",
+		SpecVersion: "1.0",
+		Type:        "test",
+		Data:        "foo",
+	}
+
+	testcases := []struct {
+		name                string
+		data                interface{}
+		opts                []PublishEventOption
+		expectedData        []byte
+		expectedContentType string
+	}{
+		{
+			name:                "cloudevent struct",
+			data:                cloudEvent,
+			expectedData:        []byte(`{"id":"123","source":"test","specversion":"1.0","type":"test","data":"foo"}`),
+			expectedContentType: "application/cloudevents+json",
+		},
+		{
+			name: "cloudevent map",
+			data: map[string]interface{}{
+				"id":          "123",
+				"source":      "test",
+				"specversion": "1.0",
+				"type":        "test",
+				"data":        "foo",
+			},
+			expectedData:        []byte(`{"data":"foo","id":"123","source":"test","specversion":"1.0","type":"test"}`),
+			expectedContentType: "application/cloudevents+json",
+		},
+		{
+			name: "struct with only some cloudevent fields",
+			data: struct {
+				ID string `json:"id"`
+			}{ID: "123"},
+			expectedData:        []byte(`{"id":"123"}`),
+			expectedContentType: "application/json",
+		},
+		{
+			name:                "plain map",
+			data:                map[string]string{"foo": "bar"},
+			expectedData:        []byte(`{"foo":"bar"}`),
+			expectedContentType: "application/json",
+		},
+		{
+			name:                "cloudevent struct with explicit content type",
+			data:                cloudEvent,
+			opts:                []PublishEventOption{PublishEventWithContentType("application/json")},
+			expectedData:        []byte(`{"id":"123","source":"test","specversion":"1.0","type":"test","data":"foo"}`),
+			expectedContentType: "application/json",
+		},
+		{
+			name:                "plain map with explicit content type",
+			data:                map[string]string{"foo": "bar"},
+			opts:                []PublishEventOption{PublishEventWithContentType("text/plain")},
+			expectedData:        []byte(`{"foo":"bar"}`),
+			expectedContentType: "text/plain",
+		},
+		{
+			name:                "raw bytes",
+			data:                []byte("ping"),
+			expectedData:        []byte("ping"),
+			expectedContentType: "",
+		},
+		{
+			name:                "string",
+			data:                "ping",
+			expectedData:        []byte("ping"),
+			expectedContentType: "",
+		},
+		{
+			name:                "nil",
+			data:                nil,
+			expectedData:        nil,
+			expectedContentType: "",
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, srv := newTestPublishEventClient(t)
+
+			err := c.PublishEvent(t.Context(), "messages", "test", tc.data, tc.opts...)
+			require.NoError(t, err)
+
+			req := srv.last
+			require.NotNil(t, req)
+			assert.Equal(t, "messages", req.GetPubsubName())
+			assert.Equal(t, "test", req.GetTopic())
+			assert.Equal(t, tc.expectedData, req.GetData())
+			assert.Equal(t, tc.expectedContentType, req.GetDataContentType())
+		})
+	}
 }
 
 // go test -timeout 30s ./client -count 1 -run ^TestPublishEvents$

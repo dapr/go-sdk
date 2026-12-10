@@ -36,6 +36,10 @@ const (
 type PublishEventOption func(*pb.PublishEventRequest)
 
 // PublishEvent publishes data onto specific pubsub topic.
+//
+// Structs and maps are serialized as JSON. If the serialized payload is a CloudEvent, the content
+// type defaults to "application/cloudevents+json"; otherwise it defaults to "application/json".
+// A content type set with PublishEventWithContentType always takes precedence.
 func (c *GRPCClient) PublishEvent(ctx context.Context, pubsubName, topicName string, data interface{}, opts ...PublishEventOption) error {
 	if pubsubName == "" {
 		return errors.New("pubsubName name required")
@@ -60,10 +64,17 @@ func (c *GRPCClient) PublishEvent(ctx context.Context, pubsubName, topicName str
 			request.Data = []byte(d)
 		default:
 			var err error
-			request.DataContentType = "application/json"
 			request.Data, err = json.Marshal(d)
 			if err != nil {
 				return fmt.Errorf("error serializing input struct: %w", err)
+			}
+
+			// Only default the content type when the caller did not set one explicitly.
+			if request.GetDataContentType() == "" {
+				request.DataContentType = "application/json"
+				if isCloudEvent(request.GetData()) {
+					request.DataContentType = "application/cloudevents+json"
+				}
 			}
 		}
 	}
