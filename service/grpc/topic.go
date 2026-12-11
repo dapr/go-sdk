@@ -108,7 +108,13 @@ func (s *Server) OnTopicEvent(ctx context.Context, in *runtimev1pb.TopicEventReq
 	if ok {
 		data := interface{}(in.GetData())
 		if len(in.GetData()) > 0 {
-			mediaType, _, err := mime.ParseMediaType(in.GetDataContentType())
+			contentType := in.GetDataContentType()
+			if contentType == "" {
+				// No content type was provided, so assume the data is JSON,
+				// like the HTTP topic handler does.
+				contentType = "application/json"
+			}
+			mediaType, _, err := mime.ParseMediaType(contentType)
 			if err == nil {
 				var v interface{}
 				switch mediaType {
