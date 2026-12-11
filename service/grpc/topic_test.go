@@ -283,6 +283,13 @@ func TestEventDataHandling(t *testing.T) {
 				"message": "hello",
 			},
 		},
+		"JSON bytes with empty content type": {
+			contentType: "",
+			data:        `{"message":"hello"}`,
+			value: map[string]interface{}{
+				"message": "hello",
+			},
+		},
 		"JSON entension media type bytes": {
 			contentType: "application/extension+json",
 			data:        `{"message":"hello"}`,
