@@ -119,6 +119,106 @@ func TestInvokeReminder(t *testing.T) {
 	assert.Equal(t, actorErr.Success, err)
 }
 
+type reminderCall struct {
+	name    string
+	state   []byte
+	dueTime string
+	period  string
+	ttl     string
+}
+
+// ReminderActorBase is exported so the container's method reflection accepts it.
+type ReminderActorBase struct {
+	actor.ServerImplBaseCtx
+	calls []reminderCall
+}
+
+func (a *ReminderActorBase) Type() string {
+	return "reminderTestActor"
+}
+
+type ReminderActor struct {
+	ReminderActorBase
+}
+
+func (a *ReminderActor) ReminderCall(name string, state []byte, dueTime, period string) {
+	a.calls = append(a.calls, reminderCall{name: name, state: state, dueTime: dueTime, period: period})
+}
+
+type ReminderActorWithTTL struct {
+	ReminderActorBase
+}
+
+func (a *ReminderActorWithTTL) ReminderCall(name string, state []byte, dueTime, period, ttl string) {
+	a.calls = append(a.calls, reminderCall{name: name, state: state, dueTime: dueTime, period: period, ttl: ttl})
+}
+
+func newReminderTestManager(t *testing.T, f actor.FactoryContext) *DefaultActorManagerContext {
+	t.Helper()
+	mng, aerr := NewDefaultActorManagerContext("json")
+	require.Equal(t, actorErr.Success, aerr)
+	m := mng.(*DefaultActorManagerContext)
+	m.RegisterActorImplFactory(f)
+	return m
+}
+
+func TestInvokeReminderTTL(t *testing.T) {
+	t.Parallel()
+
+	// The body is the JSON daprd sends on the HTTP reminder callback. "data" is
+	// base64 because api.ActorReminderParams.Data is a []byte.
+	const withTTL = `{"data":"aGVsbG8=","dueTime":"5s","period":"6s","ttl":"10s"}`
+	const withoutTTL = `{"data":"aGVsbG8=","dueTime":"5s","period":"6s"}`
+
+	t.Run("ttl reaches ReminderCalleeWithTTL", func(t *testing.T) {
+		t.Parallel()
+		a := &ReminderActorWithTTL{}
+		m := newReminderTestManager(t, func() actor.ServerContext { return a })
+
+		require.Equal(t, actorErr.Success, m.InvokeReminder(t.Context(), "id", "testReminderName", []byte(withTTL)))
+		require.Equal(t, []reminderCall{{
+			name: "testReminderName", state: []byte("hello"), dueTime: "5s", period: "6s", ttl: "10s",
+		}}, a.calls)
+	})
+
+	t.Run("ttl is empty when the reminder has none", func(t *testing.T) {
+		t.Parallel()
+		a := &ReminderActorWithTTL{}
+		m := newReminderTestManager(t, func() actor.ServerContext { return a })
+
+		require.Equal(t, actorErr.Success, m.InvokeReminder(t.Context(), "id", "testReminderName", []byte(withoutTTL)))
+		require.Equal(t, []reminderCall{{
+			name: "testReminderName", state: []byte("hello"), dueTime: "5s", period: "6s",
+		}}, a.calls)
+	})
+
+	t.Run("ReminderCallee is still invoked", func(t *testing.T) {
+		t.Parallel()
+		a := &ReminderActor{}
+		m := newReminderTestManager(t, func() actor.ServerContext { return a })
+
+		require.Equal(t, actorErr.Success, m.InvokeReminder(t.Context(), "id", "testReminderName", []byte(withTTL)))
+		require.Equal(t, []reminderCall{{
+			name: "testReminderName", state: []byte("hello"), dueTime: "5s", period: "6s",
+		}}, a.calls)
+	})
+
+	t.Run("undefined when the actor implements neither", func(t *testing.T) {
+		t.Parallel()
+		m := newReminderTestManager(t, mock.NotReminderCalleeActorFactory)
+
+		require.Equal(t, actorErr.ErrReminderFuncUndefined, m.InvokeReminder(t.Context(), "id", "testReminderName", []byte(withTTL)))
+	})
+
+	t.Run("ttl callback is not an actor method", func(t *testing.T) {
+		t.Parallel()
+		m := newReminderTestManager(t, func() actor.ServerContext { return &ReminderActorWithTTL{} })
+
+		_, aerr := m.InvokeMethod(t.Context(), "id", "ReminderCall", nil)
+		require.Equal(t, actorErr.ErrActorMethodNoFound, aerr)
+	})
+}
+
 func TestInvokeTimer(t *testing.T) {
 	mng, err := NewDefaultActorManager("json")
 	assert.NotNil(t, mng)

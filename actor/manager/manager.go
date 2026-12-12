@@ -34,15 +34,19 @@ import (
 // It is initialized with the Type() method which is needed to comply with the ServerContext interface.
 var ignoredActorMethods = []string{"Type"}
 
-// init initializes the action method exclusion list with methods from ServerImplBaseCtx and ReminderCallee interfaces.
+// init initializes the action method exclusion list with methods from ServerImplBaseCtx, ReminderCallee and ReminderCalleeWithTTL interfaces.
 func init() {
 	serverImplBaseCtxType := reflect.TypeOf(&actor.ServerImplBaseCtx{})
 	for i := range serverImplBaseCtxType.NumMethod() {
 		ignoredActorMethods = append(ignoredActorMethods, serverImplBaseCtxType.Method(i).Name)
 	}
-	ReminderCallType := reflect.TypeOf((*actor.ReminderCallee)(nil)).Elem()
-	for i := range ReminderCallType.NumMethod() {
-		ignoredActorMethods = append(ignoredActorMethods, ReminderCallType.Method(i).Name)
+	for _, callee := range []reflect.Type{
+		reflect.TypeOf((*actor.ReminderCallee)(nil)).Elem(),
+		reflect.TypeOf((*actor.ReminderCalleeWithTTL)(nil)).Elem(),
+	} {
+		for i := range callee.NumMethod() {
+			ignoredActorMethods = append(ignoredActorMethods, callee.Method(i).Name)
+		}
 	}
 }
 
@@ -252,11 +256,16 @@ func (m *DefaultActorManagerContext) InvokeReminder(ctx context.Context, actorID
 		return aerr
 	}
 
-	targetActor, ok := actorContainer.GetActor().(actor.ReminderCallee)
-	if !ok {
+	// ReminderCalleeWithTTL is checked first so actors that want the TTL get it,
+	// while actors implementing only ReminderCallee keep being invoked as before.
+	switch targetActor := actorContainer.GetActor().(type) {
+	case actor.ReminderCalleeWithTTL:
+		targetActor.ReminderCall(reminderName, reminderParams.Data, reminderParams.DueTime, reminderParams.Period, reminderParams.TTL)
+	case actor.ReminderCallee:
+		targetActor.ReminderCall(reminderName, reminderParams.Data, reminderParams.DueTime, reminderParams.Period)
+	default:
 		return actorErr.ErrReminderFuncUndefined
 	}
-	targetActor.ReminderCall(reminderName, reminderParams.Data, reminderParams.DueTime, reminderParams.Period)
 	return m.saveState(ctx, actorID, actorContainer)
 }
 
@@ -319,7 +328,7 @@ func suitableMethods(typ reflect.Type) map[string]*MethodType {
 	methods := make(map[string]*MethodType)
 	for m := range typ.NumMethod() {
 		method := typ.Method(m)
-		// skip methods from ServerImplBaseCtx struct and ServerContext and ReminderCallee interfaces.
+		// skip methods from ServerImplBaseCtx struct and ServerContext, ReminderCallee and ReminderCalleeWithTTL interfaces.
 		if slices.Contains(ignoredActorMethods, method.Name) {
 			continue
 		}

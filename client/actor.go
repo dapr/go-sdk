@@ -139,7 +139,8 @@ type RegisterActorReminderRequest struct {
 // RegisterActorReminder registers a new reminder to target actor. Then, a reminder would be created and
 // invoke actor's ReminderCall function if implemented.
 // If server side actor impls this function, it's asserted to actor.ReminderCallee and can be invoked with call period
-// and state data as param @in defined.
+// and state data as param @in defined. An actor that also needs the TTL can impl actor.ReminderCalleeWithTTL instead,
+// whose ReminderCall takes the TTL as a fifth argument.
 // Scheduling parameters 'DueTime', 'Period', and 'TTL' are optional.
 func (c *GRPCClient) RegisterActorReminder(ctx context.Context, in *RegisterActorReminderRequest) (err error) {
 	if in == nil {
