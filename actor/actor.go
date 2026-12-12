@@ -67,8 +67,21 @@ type ServerContext interface {
 	SaveState(context.Context) error
 }
 
+// ReminderCallee is implemented by actors that handle reminders. ReminderCall
+// receives the reminder name, its state, the due time and the period.
 type ReminderCallee interface {
 	ReminderCall(string, []byte, string, string)
+}
+
+// ReminderCalleeWithTTL is an optional extension of ReminderCallee for actors
+// that also need the reminder's TTL. Its ReminderCall takes a fifth argument,
+// the TTL, which is empty when the reminder was registered without one.
+//
+// An actor implements one interface or the other, since a type has a single
+// ReminderCall method. ReminderCalleeWithTTL is checked first, so existing
+// actors implementing ReminderCallee keep working unchanged.
+type ReminderCalleeWithTTL interface {
+	ReminderCall(string, []byte, string, string, string)
 }
 
 type activationIDCtxKey struct{}

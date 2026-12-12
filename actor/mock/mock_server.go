@@ -303,6 +303,41 @@ func (mr *MockReminderCalleeMockRecorder) ReminderCall(arg0, arg1, arg2, arg3 in
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReminderCall", reflect.TypeOf((*MockReminderCallee)(nil).ReminderCall), arg0, arg1, arg2, arg3)
 }
 
+// MockReminderCalleeWithTTL is a mock of ReminderCalleeWithTTL interface.
+type MockReminderCalleeWithTTL struct {
+	ctrl     *gomock.Controller
+	recorder *MockReminderCalleeWithTTLMockRecorder
+}
+
+// MockReminderCalleeWithTTLMockRecorder is the mock recorder for MockReminderCalleeWithTTL.
+type MockReminderCalleeWithTTLMockRecorder struct {
+	mock *MockReminderCalleeWithTTL
+}
+
+// NewMockReminderCalleeWithTTL creates a new mock instance.
+func NewMockReminderCalleeWithTTL(ctrl *gomock.Controller) *MockReminderCalleeWithTTL {
+	mock := &MockReminderCalleeWithTTL{ctrl: ctrl}
+	mock.recorder = &MockReminderCalleeWithTTLMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockReminderCalleeWithTTL) EXPECT() *MockReminderCalleeWithTTLMockRecorder {
+	return m.recorder
+}
+
+// ReminderCall mocks base method.
+func (m *MockReminderCalleeWithTTL) ReminderCall(arg0 string, arg1 []byte, arg2, arg3, arg4 string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ReminderCall", arg0, arg1, arg2, arg3, arg4)
+}
+
+// ReminderCall indicates an expected call of ReminderCall.
+func (mr *MockReminderCalleeWithTTLMockRecorder) ReminderCall(arg0, arg1, arg2, arg3, arg4 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReminderCall", reflect.TypeOf((*MockReminderCalleeWithTTL)(nil).ReminderCall), arg0, arg1, arg2, arg3, arg4)
+}
+
 // MockStateManager is a mock of StateManager interface.
 type MockStateManager struct {
 	ctrl     *gomock.Controller
