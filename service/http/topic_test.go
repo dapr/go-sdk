@@ -155,6 +155,63 @@ func TestEventHandler(t *testing.T) {
 	makeEventRequest(t, s, "/errors", data, http.StatusOK)
 }
 
+func TestEventPubsubNameAndTopicHandling(t *testing.T) {
+	tests := map[string]struct {
+		payload            string
+		expectedPubsubName string
+		expectedTopic      string
+	}{
+		"both present in payload": {
+			payload:            `{"pubsubname":"payload-pubsub","topic":"payload-topic"}`,
+			expectedPubsubName: "payload-pubsub",
+			expectedTopic:      "payload-topic",
+		},
+		"pubsubname omitted": {
+			payload:            `{"topic":"payload-topic"}`,
+			expectedPubsubName: "messages",
+			expectedTopic:      "payload-topic",
+		},
+		"topic omitted": {
+			payload:            `{"pubsubname":"payload-pubsub"}`,
+			expectedPubsubName: "payload-pubsub",
+			expectedTopic:      "test",
+		},
+		"both omitted": {
+			payload:            `{}`,
+			expectedPubsubName: "messages",
+			expectedTopic:      "test",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := newServer("", nil)
+
+			sub := &common.Subscription{
+				PubsubName: "messages",
+				Topic:      "test",
+				Route:      "/test",
+				Metadata:   map[string]string{},
+			}
+
+			recv := make(chan *common.TopicEvent, 1)
+			handler := func(ctx context.Context, e *common.TopicEvent) (retry bool, err error) {
+				recv <- e
+
+				return false, nil
+			}
+			err := s.AddTopicEventHandler(sub, handler)
+			require.NoErrorf(t, err, "error adding event handler")
+
+			makeEventRequest(t, s, "/test", tt.payload, http.StatusOK)
+
+			topicEvent := <-recv
+			assert.Equal(t, tt.expectedPubsubName, topicEvent.PubsubName)
+			assert.Equal(t, tt.expectedTopic, topicEvent.Topic)
+		})
+	}
+}
+
 func TestEventDataHandling(t *testing.T) {
 	tests := map[string]struct {
 		data         string

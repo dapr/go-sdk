@@ -297,7 +297,7 @@ func (s *Server) AddTopicEventSubscriber(sub *common.Subscription, subscriber co
 			}
 
 			if in.PubsubName == "" {
-				in.Topic = sub.PubsubName
+				in.PubsubName = sub.PubsubName
 			}
 			if in.Topic == "" {
 				in.Topic = sub.Topic
