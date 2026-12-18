@@ -266,9 +266,6 @@ type Client interface {
 	// Deprecated: use DeleteJob instead.
 	DeleteJobAlpha1(ctx context.Context, name string) error
 
-	// ConverseAlpha1 interacts with a conversational AI model.
-	ConverseAlpha1(ctx context.Context, request conversationRequest, options ...conversationRequestOption) (*ConversationResponse, error)
-
 	// ConverseAlpha2 interacts with a conversational AI model.
 	ConverseAlpha2(ctx context.Context, request ConversationRequestAlpha2,
 		options ...conversationRequestOptionAlpha2) (*ConversationResponseAlpha2, error)

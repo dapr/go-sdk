@@ -20,47 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/types/known/anypb"
 )
-
-func TestNewConversationRequest(t *testing.T) {
-	tests := []struct {
-		name           string
-		llmName        string
-		inputs         []ConversationInput
-		wantName       string
-		wantInputCount int
-	}{
-		{
-			name:           "empty inputs",
-			llmName:        "my-llm",
-			inputs:         nil,
-			wantName:       "my-llm",
-			wantInputCount: 0,
-		},
-		{
-			name:           "one input",
-			llmName:        "openai",
-			inputs:         []ConversationInput{{Content: "hello", Role: ptr.Of("user")}},
-			wantName:       "openai",
-			wantInputCount: 1,
-		},
-		{
-			name:           "many inputs",
-			llmName:        "llm",
-			inputs:         []ConversationInput{{Content: "a"}, {Content: "b"}},
-			wantName:       "llm",
-			wantInputCount: 2,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := NewConversationRequest(tt.llmName, tt.inputs)
-			assert.Equal(t, tt.wantName, req.name)
-			assert.Len(t, req.inputs, tt.wantInputCount)
-		})
-	}
-}
 
 func TestConversationMessageAlpha2Validate(t *testing.T) {
 	userMsg := &ConversationMessageOfUserAlpha2{
@@ -413,40 +373,4 @@ func TestConverseAlpha2(t *testing.T) {
 	_, err := client.ConverseAlpha2(ctx, req)
 	// expect error because protoInput is nil
 	require.Error(t, err)
-}
-
-func TestConversationRequestOptions(t *testing.T) {
-	req := NewConversationRequest("llm", []ConversationInput{{Content: "x"}})
-	ctxID := "ctx-1"
-	scrub := true
-	temp := 0.5
-
-	WithContextID(ctxID)(&req)
-	WithScrubPII(scrub)(&req)
-	WithTemperature(temp)(&req)
-	WithParameters(map[string]*anypb.Any{
-		"key": {
-			Value: []byte("value"),
-		},
-	})(&req)
-	WithMetadata(map[string]string{
-		"key": "value",
-	})(&req)
-
-	assert.NotNil(t, req.ContextID)
-	assert.Equal(t, ctxID, *req.ContextID)
-	assert.NotNil(t, req.ScrubPII)
-	assert.True(t, *req.ScrubPII)
-	assert.NotNil(t, req.Temperature)
-	assert.InDelta(t, temp, *req.Temperature, 1e-9)
-	assert.NotNil(t, req.Parameters)
-	assert.Equal(t, map[string]*anypb.Any{
-		"key": {
-			Value: []byte("value"),
-		},
-	}, req.Parameters)
-	assert.NotNil(t, req.Metadata)
-	assert.Equal(t, map[string]string{
-		"key": "value",
-	}, req.Metadata)
 }
