@@ -166,7 +166,6 @@ jobs:
             "actor",
             "actor-grpc",
             "configuration",
-            "conversation-alpha1",
             "conversation-alpha2",
             "crypto",
             "jobs",
