@@ -10,7 +10,8 @@ chains three activities:
 
 Dapr saves the result of each completed activity. If the application restarts
 partway through, the workflow continues from the last completed step instead of
-starting again.
+starting again. A step that was interrupted runs again, so activities should be
+idempotent.
 
 ## Step
 

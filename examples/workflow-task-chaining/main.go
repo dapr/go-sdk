@@ -66,6 +66,9 @@ func run() error {
 		return fmt.Errorf("failed to wait for workflow: %w", err)
 	}
 	fmt.Printf("workflow status: %s\n", metadata.String())
+	if metadata.RuntimeStatus != workflow.StatusCompleted {
+		return fmt.Errorf("workflow did not complete: %s", metadata.FailureDetails.GetErrorMessage())
+	}
 	fmt.Printf("workflow output: %s\n", metadata.Output.GetValue())
 
 	if err = wclient.PurgeWorkflowState(ctx, id); err != nil {
