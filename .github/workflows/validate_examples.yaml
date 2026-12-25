@@ -180,6 +180,7 @@ jobs:
             "workflow-history-propagation",
             "workflow-management",
             "workflow-parallel",
+            "workflow-task-chaining",
             "workflow-taskexecutionid"
           ]
     steps:
