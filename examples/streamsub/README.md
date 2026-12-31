@@ -2,6 +2,11 @@
 
 This folder contains two Go files that use the Go SDK to invoke the Dapr Pub/Sub API.
 
+After the subscription is established, the Go SDK retries a transient stream
+failure with bounded exponential backoff. A running subscriber can resume
+receiving events after its sidecar restarts. Cancel the subscription context or
+call the stop function to stop receiving events and reconnecting.
+
 ## Diagram
 
 ![](https://i.loli.net/2020/08/23/5MBYgwqCZcXNUf2.jpg)
