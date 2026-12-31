@@ -18,10 +18,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,6 +34,11 @@ import (
 
 type SubscriptionHandleFunction func(event *common.TopicEvent) common.SubscriptionResponseStatus
 
+const (
+	subscriptionReconnectInitialBackoff = 200 * time.Millisecond
+	subscriptionReconnectMaxBackoff     = 5 * time.Second
+)
+
 type SubscriptionOptions struct {
 	PubsubName      string
 	Topic           string
@@ -41,11 +48,14 @@ type SubscriptionOptions struct {
 
 type Subscription struct {
 	ctx    context.Context
+	cancel context.CancelFunc
 	stream pb.Dapr_SubscribeTopicEventsAlpha1Client
 
-	// lock locks concurrent writes to subscription stream.
+	// lock serializes stream writes, closure and replacement.
 	lock   sync.Mutex
 	closed atomic.Bool
+	// receiveLock serializes Recv calls and reconnects.
+	receiveLock sync.Mutex
 
 	createStream func(ctx context.Context, opts SubscriptionOptions) (pb.Dapr_SubscribeTopicEventsAlpha1Client, error)
 	opts         SubscriptionOptions
@@ -53,17 +63,23 @@ type Subscription struct {
 
 type SubscriptionMessage struct {
 	*common.TopicEvent
-	sub *Subscription
+	sub    *Subscription
+	stream pb.Dapr_SubscribeTopicEventsAlpha1Client
 }
 
+// Subscribe opens a topic stream. After the initial registration succeeds, Receive
+// reconnects on transient errors until the context is canceled or Close is called.
 func (c *GRPCClient) Subscribe(ctx context.Context, opts SubscriptionOptions) (*Subscription, error) {
-	stream, err := c.subscribeInitialRequest(ctx, opts)
+	streamCtx, cancel := context.WithCancel(ctx)
+	stream, err := c.subscribeInitialRequest(streamCtx, opts)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 
 	s := &Subscription{
-		ctx:          ctx,
+		ctx:          streamCtx,
+		cancel:       cancel,
 		stream:       stream,
 		createStream: c.subscribeInitialRequest,
 		opts:         opts,
@@ -108,56 +124,30 @@ func (s *Subscription) Close() error {
 		return errors.New("subscription already closed")
 	}
 
-	return s.stream.CloseSend()
+	// Unblock reads and writes before waiting to close the send side.
+	s.cancel()
+	return s.closeStreamOnly()
 }
 
 func (s *Subscription) Receive() (*SubscriptionMessage, error) {
-	for {
-		resp, err := s.stream.Recv()
-		if err != nil {
-			select {
-			case <-s.ctx.Done():
-				return nil, errors.New("subscription context closed")
-			default:
-				// proceed to check the gRPC status error
-			}
+	s.receiveLock.Lock()
+	defer s.receiveLock.Unlock()
 
-			st, ok := status.FromError(err)
-			if !ok {
-				// not a grpc status error
+	for {
+		stream := s.stream
+		resp, err := stream.Recv()
+		if err != nil {
+			if ctxErr := s.ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("subscription context closed: %w", ctxErr)
+			}
+			if !isRetryableSubscriptionError(err) {
+				return nil, fmt.Errorf("receive subscription event: %w", err)
+			}
+			logger.Printf("Topic subscription stream interrupted, reconnecting: %v", err)
+			if err = s.reconnect(); err != nil {
 				return nil, err
 			}
-
-			switch st.Code() {
-			case codes.Unavailable, codes.Unknown:
-				logger.Printf("gRPC error while reading from stream: %s (code=%v)",
-					st.Message(), st.Code())
-				// close the current stream and reconnect
-				if s.closed.Load() {
-					return nil, errors.New("subscription is permanently closed; cannot reconnect")
-				}
-				if err := s.closeStreamOnly(); err != nil {
-					logger.Printf("error closing current stream: %v", err)
-				}
-
-				newStream, nerr := s.createStream(s.ctx, s.opts)
-				if nerr != nil {
-					return nil, errors.New("re-subscribe failed")
-				}
-
-				s.lock.Lock()
-				s.stream = newStream
-				s.lock.Unlock()
-
-				// try receiving again
-				continue
-
-			case codes.Canceled:
-				return nil, errors.New("stream canceled")
-
-			default:
-				return nil, errors.New("subscription recv error")
-			}
+			continue
 		}
 
 		event := resp.GetEventMessage()
@@ -199,8 +189,49 @@ func (s *Subscription) Receive() (*SubscriptionMessage, error) {
 
 		return &SubscriptionMessage{
 			sub:        s,
+			stream:     stream,
 			TopicEvent: topicEvent,
 		}, nil
+	}
+}
+
+func isRetryableSubscriptionError(err error) bool {
+	if errors.Is(err, io.EOF) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	return ok && (st.Code() == codes.Unavailable || st.Code() == codes.Unknown)
+}
+
+func (s *Subscription) reconnect() error {
+	if err := s.closeStreamOnly(); err != nil {
+		logger.Printf("Error closing interrupted subscription stream: %v", err)
+	}
+
+	backoff := subscriptionReconnectInitialBackoff
+	for {
+		select {
+		case <-s.ctx.Done():
+			return fmt.Errorf("subscription context closed: %w", s.ctx.Err())
+		case <-time.After(backoff):
+		}
+
+		stream, err := s.createStream(s.ctx, s.opts)
+		if ctxErr := s.ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("subscription context closed: %w", ctxErr)
+		}
+		if err != nil {
+			if !isRetryableSubscriptionError(err) {
+				return fmt.Errorf("re-subscribe failed: %w", err)
+			}
+			backoff = min(backoff*2, subscriptionReconnectMaxBackoff)
+			continue
+		}
+
+		s.lock.Lock()
+		s.stream = stream
+		s.lock.Unlock()
+		return nil
 	}
 }
 
@@ -238,7 +269,11 @@ func (s *SubscriptionMessage) respond(status pb.TopicEventResponse_TopicEventRes
 	s.sub.lock.Lock()
 	defer s.sub.lock.Unlock()
 
-	return s.sub.stream.Send(&pb.SubscribeTopicEventsRequestAlpha1{
+	if s.sub.closed.Load() || s.stream != s.sub.stream {
+		return errors.New("subscription message stream is closed")
+	}
+
+	return s.stream.Send(&pb.SubscribeTopicEventsRequestAlpha1{
 		SubscribeTopicEventsRequestType: &pb.SubscribeTopicEventsRequestAlpha1_EventProcessed{
 			EventProcessed: &pb.SubscribeTopicEventsRequestProcessedAlpha1{
 				Id:     s.ID,
@@ -270,7 +305,7 @@ func (c *GRPCClient) subscribeInitialRequest(ctx context.Context, opts Subscript
 			},
 		},
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, errors.Join(err, stream.CloseSend())
 	}
 
@@ -282,7 +317,7 @@ func (c *GRPCClient) subscribeInitialRequest(ctx context.Context, opts Subscript
 	switch resp.GetSubscribeTopicEventsResponseType().(type) {
 	case *pb.SubscribeTopicEventsResponseAlpha1_InitialResponse:
 	default:
-		return nil, fmt.Errorf("unexpected initial response from server : %v", resp)
+		return nil, errors.Join(fmt.Errorf("unexpected initial response from server: %v", resp), stream.CloseSend())
 	}
 
 	return stream, nil
